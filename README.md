@@ -1,21 +1,30 @@
 # PhotoPickup
 
-Give a guest a private gallery link and a separate four-digit PIN. Deliver original JPEG or PNG files individually or in one ZIP. Each gallery has a deadline and can be revoked early.
+Give guests their original photos without asking them to create an account. Designed for photographers, workshops and visitor attractions that hand over a small gallery after each session.
 
-The desk works from a terminal. Guests use a responsive, script-free web page. The app uses Python 3.9+ with SQLite and the standard library.
+**[Try the live demo](https://kirouke92.github.io/photopickup/)** &nbsp; · &nbsp; **Demo PIN `4826`** &nbsp; · &nbsp; [Share feedback](https://github.com/kirouke92/photopickup/issues/new)
+
+[![PhotoPickup gallery showing three sample photos and download controls](https://github.com/user-attachments/assets/bc346982-138b-4717-ace7-08394ad5d8fc)](https://kirouke92.github.io/photopickup/)
+
+The demo runs in your browser. Its three AI-generated husky pictures are public. The sample PIN illustrates the flow and the timer resets with the demo. Only the Python app enforces access controls and expiry. Never put customer photos in a public repository.
+
+## How it works
+
+1. **At the desk**, import a batch of JPEG or PNG files. PhotoPickup returns a random gallery link, a four-digit PIN and an expiry time.
+2. **For the guest**, open the link and enter the PIN. Swipe through previews or use the arrow keys. Save individual originals or download a ZIP. The page shows the file sizes and time left at page load.
+3. **On a shared device**, choose **Lock gallery** to end the current session. Other devices stay signed in. Downloaded copies remain on the device.
 
 ## Try it locally
 
-Download the source and open its directory in a terminal. The example uses a synthetic one-pixel PNG.
+Download the source and open its directory in a terminal. Python 3.9+ with SQLite is sufficient. The guest page uses optional JavaScript for the viewer. Standard image links and downloads work without it.
 
 ```sh
 python3 -m unittest -v
-python3 -c 'from test_pickup import PIXEL; open("sample.png","xb").write(PIXEL)'
-python3 pickup.py add --hours 2 sample.png
+python3 pickup.py add --hours 2 sample-1.jpg sample-2.jpg sample-3.jpg
 python3 pickup.py serve
 ```
 
-Append the printed **path** to `http://127.0.0.1:8765` in a browser on the same computer. Enter the printed PIN, then select **Save all originals**. Stop the development server with Ctrl+C. Use `python3 pickup.py add first.jpg second.png` to import your own files. No filename is published.
+Open the printed **local_url** in a browser on the same computer and use the **random PIN printed by the command**. Stop the server with Ctrl+C. To run a new batch, replace the example filenames with paths to your own files outside the repository. The app uses numbered download names.
 
 | Control | Behavior |
 |---|---|
@@ -43,4 +52,10 @@ Share the link and PIN through separate channels. Anyone with both can save copi
 
 This small-volume starter checks image signatures only. Allow trusted staff to upload vetted images. Test HTTPS, cookie behavior, storage limits and scheduled purging in your own environment before accepting customer data. The included tests exercise the WSGI handler in memory.
 
-Contributions should include synthetic tests. Do not post real links, credentials or photographs in issues. MIT licensed.
+## Contributing
+
+Run `python3 -m unittest -v` after changes. To refresh the static demo after changing the templates, run `python3 build_demo.py` with the bundled public samples only. Open index.html in your browser to check the result. Publish only these demo assets on static hosting. Private galleries require the Python service on a separate host.
+
+If something fails, open an issue with the browser, device, steps, expected result and actual result. Please use the public samples to reproduce it. Omit private links, PINs, customer photos and credentials.
+
+[MIT license](LICENSE)
