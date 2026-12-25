@@ -92,3 +92,66 @@ class Gallery(unittest.TestCase):
             result = self.request("/upload", stream.getvalue(), auth=auth)
             self.assertEqual(result["status"], 201)
             self.assertEqual(len(json.loads(result["body"])["pin"]), 4)
+
+    def test_lock_only_this_device(self):
+        first, second = self.unlock(), self.unlock()
+        close = self.path + "/close"
+        self.assertEqual(self.request(close, cookie=first)["status"], 405)
+        response = self.request(close, b"", first)
+        self.assertEqual(response["status"], 303)
+        self.assertEqual(response["headers"]["Location"], self.path)
+        self.assertIn("Max-Age=0", response["headers"]["Set-Cookie"])
+        for endpoint in ["/0", "/all"]:
+            self.assertEqual(self.request(self.path + endpoint, cookie=first)["status"], 403)
+            self.assertEqual(self.request(self.path + endpoint, cookie=second)["status"], 200)
+
+    def test_viewer_and_cache_policy(self):
+        import hashlib
+        import re
+        response = self.request(self.path, cookie=self.unlock())
+        body = response["body"]
+        self.assertIn(b'aria-label="Preview photo 2"', body)
+        self.assertIn(b'download="photo-2.png"', body)
+        self.assertIn(b'Lock gallery', body)
+        self.assertIn("no-store", response["headers"]["Cache-Control"])
+        source = re.search(b"<script>(.*?)</script>", body, re.S)[1]
+        digest = base64.b64encode(hashlib.sha256(source).digest()).decode()
+        self.assertIn("'sha256-" + digest + "'", response["headers"]["Content-Security-Policy"])
+
+    def test_private_gallery_excludes_demo(self):
+        for cookie in ("", self.unlock()):
+            body = self.request(self.path, cookie=cookie)["body"]
+            for fragment in [b"sample-1.jpg", b"Demo PIN", b"Interactive demo", b"samples.zip"]:
+                self.assertNotIn(fragment, body)
+
+    def test_pin_retry_message(self):
+        wrong = str((int(self.gallery["pin"]) + 1) % 10000).zfill(4)
+        attempt = lambda: self.request(self.path, ("pin=" + wrong).encode())["body"]
+        self.assertIn(b"pause: 4", attempt())
+        for _ in range(3):
+            attempt()
+        self.assertIn(b"Try again in 10 min", attempt())
+        self.now += 120
+        self.assertIn(b"Try again in 8 min", attempt())
+
+    def test_single_photo_label(self):
+        self.gallery = pickup.create(self.db, [PIXEL], self.now)
+        self.path = self.gallery["path"]
+        body = self.request(self.path, cookie=self.unlock())["body"]
+        self.assertIn(b"1 PHOTO ", body)
+        self.assertNotIn(b"1 PHOTOS", body)
+
+
+class Demo(unittest.TestCase):
+    def test_bundle(self):
+        from build_demo import ROOT, DEMO_PIN
+        demo = (ROOT / "index.html").read_text(encoding="utf-8")
+        self.assertIn(f"<b>{DEMO_PIN}</b>", demo)
+        self.assertIn('href="samples.zip"', demo)
+        self.assertNotIn("PICKUP_UPLOAD_KEY", demo)
+        with zipfile.ZipFile(ROOT / "samples.zip") as archive:
+            self.assertEqual(len(archive.namelist()), 3)
+            for i in [1, 2, 3]:
+                src = f"sample-{i}.jpg"
+                self.assertIn(f'src="{src}"', demo)
+                self.assertEqual(archive.read(f"photo-{i}.jpeg"), (ROOT / src).read_bytes())

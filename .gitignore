@@ -17,3 +17,11 @@ __pycache__/
 private/
 data/
 reports/
+
+# Tracked public walkthrough assets only
+!/index.html
+!/sample-1.jpg
+!/sample-2.jpg
+!/sample-3.jpg
+!/samples.zip
+!/preview.png

@@ -1,6 +1,6 @@
 """Short-lived photo galleries with a private link and a separate four-digit PIN."""
 import argparse
-from datetime import datetime, timezone
+import base64
 import hashlib
 import hmac
 import io
@@ -16,29 +16,12 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from wsgiref.simple_server import make_server, WSGIRequestHandler
 import zipfile
 
+from interface import FORM, page, album, viewer
+
 LIMIT = 64 * 1024 * 1024
 BASE = Path(os.getenv("PICKUP_DB", "pickup.sqlite"))
-FORM = """<h1>Your photos</h1><p>Enter the four digits you received at the desk.</p>
-<form method="post"><label>Collection PIN
-<input name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4"
-autocomplete="off" required></label><button>Open gallery</button></form>"""
-
-
-def page(content):
-    return ("""<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PhotoPickup</title><style>
-*{box-sizing:border-box}body{margin:0 auto;padding:7vh 5%;max-width:58rem;
-background:#faf6ec;color:#153d3a;font:17px/1.55 system-ui}
-header{font-weight:750;letter-spacing:.12em;font-size:.8rem}
-h1{font:normal clamp(2.4rem,6vw,4rem)/1.05 Georgia;margin:.7em 0 .3em}
-form{max-width:20rem}input,button,.all{display:block;width:100%;padding:1rem;
-margin:.6rem 0 1rem;border-radius:.65rem;border:1px solid #21594e;font:inherit}
-input{font-size:1.6rem;letter-spacing:.5em}button,.all{background:#165749;
-color:white;cursor:pointer;text-decoration:none;text-align:center;font-weight:650}
-section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14rem,100%),1fr));gap:1rem}
-a{color:inherit}img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:.7rem}
-</style><header>PHOTO / PICKUP</header><main>""" + content + "</main></html>").encode()
+VIEWER = Path(__file__).with_name("viewer.js").read_text(encoding="utf-8")
+SCRIPT_HASH = base64.b64encode(hashlib.sha256(VIEWER.encode()).digest()).decode()
 
 
 def connect(path):
@@ -137,6 +120,7 @@ def serve(db, env, start_response, now):
                    ("Cache-Control", "private, no-store"), ("Referrer-Policy", "no-referrer"),
                    ("X-Content-Type-Options", "nosniff"),
                    ("Content-Security-Policy", "default-src 'none'; img-src 'self'; "
+                    f"script-src 'sha256-{SCRIPT_HASH}'; "
                     "style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")]
         start_response(status, headers + list(extra))
         return [data]
@@ -161,7 +145,7 @@ def serve(db, env, start_response, now):
             return reply(b"", "400 Bad Request")
         return reply(json.dumps(result).encode(), "201 Created", "application/json")
 
-    route = re.fullmatch(r"/g/([A-Za-z0-9_-]{32})(?:/(all|[0-9]{1,2}))?", path)
+    route = re.fullmatch(r"/g/([A-Za-z0-9_-]{32})(?:/(all|close|[0-9]{1,2}))?", path)
     missing = page("<h1>Gallery unavailable</h1><p>Check your link or ask the desk.</p>")
     if not route or method not in ("GET", "POST"):
         return reply(missing, "404 Not Found")
@@ -169,6 +153,10 @@ def serve(db, env, start_response, now):
     gallery = db.execute("SELECT * FROM galleries WHERE id=? AND expires>?", (key, now)).fetchone()
     if not gallery:
         return reply(missing, "404 Not Found")
+    if method == "POST" and item not in (None, "close"):
+        return reply(b"", "405 Method Not Allowed", extra=[("Allow", "GET")])
+    if item == "close" and method != "POST":
+        return reply(b"", "405 Method Not Allowed", extra=[("Allow", "POST")])
     if method == "POST" and item is None:
         try:
             pin = parse_qs(body(80).decode("ascii"), max_num_fields=2).get("pin", [""])[0]
@@ -176,7 +164,14 @@ def serve(db, env, start_response, now):
             return reply(b"", "400 Bad Request")
         token = login(db, key, pin, now)
         if not token:
-            return reply(page(FORM + "<p>Check your PIN. After 5 misses, wait 10 minutes.</p>"),
+            blocked, failures = db.execute(
+                "SELECT blocked,failures FROM galleries WHERE id=?", (key,)).fetchone() or (0, 0)
+            if blocked > now:
+                wait = (blocked - now + 59) // 60
+                msg = f"Too many attempts. Try again in {wait} min."
+            else:
+                msg = f"Incorrect PIN. Attempts left before a 10-minute pause: {5-failures}."
+            return reply(page(FORM.replace("</form>", f'<p role="alert">{msg}</p></form>')),
                          "403 Forbidden")
         cookie = f"pickup={token}; HttpOnly; SameSite=Strict; Max-Age=1800; Path=/g/{key}"
         return reply(b"", "303 See Other", extra=[("Location", path),
@@ -187,17 +182,18 @@ def serve(db, env, start_response, now):
             (hashlib.sha256(cookie[1].encode()).digest(), key, now)).fetchone():
         return reply(page(FORM)) if item is None else reply(b"", "403 Forbidden")
 
+    if item == "close":
+        with db:
+            db.execute("DELETE FROM sessions WHERE token=? AND gallery=?",
+                       (hashlib.sha256(cookie[1].encode()).digest(), key))
+        expired = f"pickup=; HttpOnly; SameSite=Strict; Max-Age=0; Path=/g/{key}"
+        return reply(b"", "303 See Other", extra=[("Location", "/g/" + key),
+                     ("Set-Cookie", expired + ("; Secure" if secure else ""))])
     if item is None:
-        files = db.execute("SELECT idx,ext FROM photos WHERE gallery=? ORDER BY idx", (key,)).fetchall()
-        deadline = datetime.fromtimestamp(gallery["expires"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
-        minutes = (gallery["expires"] - now + 59) // 60
-        links = "".join(f'<a href="{path}/{i}" download="photo-{i+1}.{ext}">'
-                        f'<img loading="lazy" src="{path}/{i}" alt="Photo {i+1}">Save photo {i+1}</a>'
-                        for i, ext in files)
-        return reply(page(f"<h1>{len(files)} photos</h1><p>Download soon. About "
-                          f"{minutes // 60}h {minutes % 60}m left as of page load. "
-                          f"Expires {deadline}.</p><a class='all' href='{path}/all'>"
-                          f"Save all originals (ZIP)</a><section>{links}</section>"))
+        files = db.execute("SELECT idx,ext,length(data) FROM photos WHERE gallery=? ORDER BY idx",
+                           (key,)).fetchall()
+        return reply(page(album(files, path, gallery["expires"], now)
+                          + viewer() + "<script>" + VIEWER + "</script>"))
     if item == "all":
         output = io.BytesIO()
         with zipfile.ZipFile(output, "w") as archive:
@@ -270,7 +266,8 @@ def main():
     now = int(time.time())
     purge(db, now)
     if args.cmd == "add":
-        print(json.dumps(create(db, photos, now, args.hours)))
+        result = create(db, photos, now, args.hours)
+        print(json.dumps({**result, "local_url": "http://127.0.0.1:8765" + result["path"]}))
     if args.cmd == "revoke":
         if not re.fullmatch("/g/[A-Za-z0-9_-]{32}", args.path):
             parser.error("Provide the exact /g/... path")
